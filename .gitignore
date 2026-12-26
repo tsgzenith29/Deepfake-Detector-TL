@@ -34,3 +34,8 @@ dataset/
 # OS
 .DS_Store
 Thumbs.db
+
+test.jpg
+mbappe.png
+detected_faces.jpg
+face_*.jpg
