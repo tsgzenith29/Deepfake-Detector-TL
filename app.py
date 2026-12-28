@@ -2,8 +2,11 @@
 import streamlit as st
 import cv2
 import numpy as np
+import tempfile
+import os
 
 from utils.face_detection import detect_faces
+from utils.video_processing import extract_frames
 
 
 # Page configuration
@@ -105,6 +108,54 @@ if uploaded_file is not None:
 
         st.video(uploaded_file)
 
-        st.info(
-            "Video face detection will be implemented next."
-        )
+        # Read uploaded video
+        video_bytes = uploaded_file.getvalue()
+
+        video_extension = os.path.splitext(
+            uploaded_file.name
+        )[1]
+
+        # Save video temporarily
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=video_extension
+        ) as temp_video:
+
+            temp_video.write(video_bytes)
+            temp_video_path = temp_video.name
+
+        # Extract frames
+        try:
+            frames = extract_frames(temp_video_path)
+
+        finally:
+            if os.path.exists(temp_video_path):
+                os.remove(temp_video_path)
+
+        st.write("Total frames extracted:", len(frames))
+
+        # Detect faces in extracted frames
+        if len(frames) > 0:
+
+            st.subheader("Video Frame Analysis")
+
+            for i, frame in enumerate(frames):
+
+                annotated_frame, face_crops = detect_faces(frame)
+
+                st.write(f"Frame {i + 1}")
+                st.write("Faces detected:", len(face_crops))
+
+                st.image(
+                    cv2.cvtColor(
+                        annotated_frame,
+                        cv2.COLOR_BGR2RGB
+                    ),
+                    caption=f"Frame {i + 1} - Face Detection",
+                    use_container_width=True
+                )
+
+        else:
+            st.warning(
+                "No frames could be extracted from the video."
+            )
