@@ -60,16 +60,9 @@ def classify_face(face_bgr):
     return results
 
 
-def get_top_prediction(results):
+def _validate_predictions(results):
     """
-    Select the highest-scoring valid prediction from model output.
-
-    Args:
-        results: Sequence of prediction dicts, each with "label" (str)
-            and "score" (finite number between 0.0 and 1.0).
-
-    Returns:
-        dict: {"label": <predicted label>, "score": <model score float>}
+    Validate raw model predictions and return clean {"label", "score"} dicts.
 
     Raises:
         ValueError: If results are empty, not a list/tuple, or contain
@@ -111,7 +104,27 @@ def get_top_prediction(results):
             "No valid predictions found in the model output."
         )
 
-    # Choose the valid prediction with the highest confidence score
+    return valid_predictions
+
+
+def get_top_prediction(results):
+    """
+    Select the highest-scoring valid prediction from model output.
+
+    Args:
+        results: Sequence of prediction dicts, each with "label" (str)
+            and "score" (finite number between 0.0 and 1.0).
+
+    Returns:
+        dict: {"label": <predicted label>, "score": <model score float>}
+
+    Raises:
+        ValueError: If results are empty, not a list/tuple, or contain
+            no valid predictions.
+    """
+    valid_predictions = _validate_predictions(results)
+
+    # Choose the valid prediction with the highest model score
     top_prediction = max(
         valid_predictions,
         key=lambda prediction: prediction["score"]
@@ -120,4 +133,60 @@ def get_top_prediction(results):
     return {
         "label": top_prediction["label"],
         "score": top_prediction["score"]
+    }
+
+
+def get_prediction_breakdown(results):
+    """
+    Extract the winning Real/Fake label along with both Real and Fake scores.
+
+    Args:
+        results: Sequence of prediction dicts returned by `classify_face`.
+
+    Returns:
+        dict: {
+            "label": "Real" or "Fake",
+            "score": winning label score in [0.0, 1.0],
+            "real_score": Real score in [0.0, 1.0] or None if not returned,
+            "fake_score": Fake score in [0.0, 1.0] or None if not returned
+        }
+
+    Raises:
+        ValueError: If predictions are empty, invalid, or contain neither
+            a valid "Real" nor "Fake" label.
+    """
+    valid_predictions = _validate_predictions(results)
+
+    real_fake_predictions = []
+    label_scores = {"real": None, "fake": None}
+
+    for prediction in valid_predictions:
+        normalized_label = prediction["label"].lower()
+        if normalized_label not in label_scores:
+            continue
+
+        score_value = prediction["score"]
+        real_fake_predictions.append({
+            "label": normalized_label.capitalize(),
+            "score": score_value
+        })
+
+        # Keep the highest valid score if a label appears more than once
+        current_score = label_scores[normalized_label]
+        if current_score is None or score_value > current_score:
+            label_scores[normalized_label] = score_value
+
+    if not real_fake_predictions:
+        raise ValueError(
+            "Expected Real and/or Fake prediction labels in the model output."
+        )
+
+    # Reuse Day 5 helper to pick the highest-scoring Real/Fake label
+    top_prediction = get_top_prediction(real_fake_predictions)
+
+    return {
+        "label": top_prediction["label"],
+        "score": top_prediction["score"],
+        "real_score": label_scores["real"],
+        "fake_score": label_scores["fake"]
     }

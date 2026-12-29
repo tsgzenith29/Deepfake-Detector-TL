@@ -7,7 +7,62 @@ import os
 
 from utils.face_detection import detect_faces
 from utils.video_processing import extract_frames
-from utils.deepfake_classifier import classify_face, get_top_prediction
+from utils.deepfake_classifier import classify_face, get_prediction_breakdown
+
+
+def display_prediction_result(heading, breakdown):
+    """
+    Display a face's predicted label, Real/Fake percentages, and progress bars.
+
+    Shared by both image and video analysis so every detected face uses
+    the same organized result layout.
+    """
+    label = breakdown["label"]
+    real_score = breakdown["real_score"]
+    fake_score = breakdown["fake_score"]
+    top_score_percent = breakdown["score"] * 100
+
+    real_display = (
+        f"{real_score * 100:.2f}%" if real_score is not None else "N/A"
+    )
+    fake_display = (
+        f"{fake_score * 100:.2f}%" if fake_score is not None else "N/A"
+    )
+
+    with st.container(border=True):
+        st.markdown(f"#### {heading}")
+
+        # Summary metrics for the final label and both class scores
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Predicted label", label)
+        with col2:
+            st.metric("Real score", real_display)
+        with col3:
+            st.metric("Fake score", fake_display)
+
+        # Text + icon status banner (does not rely on color alone)
+        if label == "Real":
+            st.success(
+                f"Highest-scoring label: Real ({top_score_percent:.2f}%)",
+                icon=":material/verified:"
+            )
+        else:
+            st.warning(
+                f"Highest-scoring label: Fake ({top_score_percent:.2f}%)",
+                icon=":material/warning:"
+            )
+
+        # Visual progress bars for Real and Fake scores
+        if real_score is not None:
+            st.progress(real_score, text=f"Real score: {real_display}")
+        else:
+            st.caption("Real score: Not returned by the model.")
+
+        if fake_score is not None:
+            st.progress(fake_score, text=f"Fake score: {fake_display}")
+        else:
+            st.caption("Fake score: Not returned by the model.")
 
 
 # Page configuration
@@ -24,6 +79,15 @@ st.title("🕵️ Deepfake Detector")
 st.write(
     "Upload an image or video to analyze whether "
     "the content is Real or AI-Manipulated."
+)
+
+# Disclaimer about score interpretation
+st.info(
+    "Model scores are relative classifier outputs for each label. "
+    "They are not guaranteed calibrated probabilities and do not prove "
+    "whether an image or video is authentic or AI-manipulated.",
+    title="Disclaimer",
+    icon=":material/info:"
 )
 
 
@@ -111,17 +175,12 @@ if uploaded_file is not None:
                         ):
                             results = classify_face(face)
 
-                        # Select highest-scoring valid prediction
-                        prediction = get_top_prediction(results)
+                        # Extract winning label and Real/Fake scores
+                        breakdown = get_prediction_breakdown(results)
 
-                        st.write(
-                            "Prediction:",
-                            prediction["label"]
-                        )
-
-                        st.write(
-                            "Model score:",
-                            f"{prediction['score'] * 100:.2f}%"
+                        display_prediction_result(
+                            f"Face {i + 1} Result",
+                            breakdown
                         )
 
                     except ValueError as error:
@@ -212,13 +271,12 @@ if uploaded_file is not None:
                             ):
                                 results = classify_face(face)
 
-                            # Select highest-scoring valid prediction
-                            prediction = get_top_prediction(results)
+                            # Extract winning label and Real/Fake scores
+                            breakdown = get_prediction_breakdown(results)
 
-                            st.write(
-                                f"Face {face_index + 1}: "
-                                f"{prediction['label']} "
-                                f"({prediction['score'] * 100:.2f}%)"
+                            display_prediction_result(
+                                f"Frame {i + 1} - Face {face_index + 1} Result",
+                                breakdown
                             )
 
                         except ValueError as error:
