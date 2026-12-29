@@ -65,6 +65,186 @@ def display_prediction_result(heading, breakdown):
             st.caption("Fake score: Not returned by the model.")
 
 
+def analyze_detected_faces(face_crops, context_label="", show_face_crops=False):
+    """
+    Classify each detected face independently and render its result card.
+
+    Shared by both image and video pipelines so prediction validation,
+    error handling, and result display stay identical everywhere.
+    """
+    for face_index, face in enumerate(face_crops):
+        face_number = face_index + 1
+
+        # Build clear labels for image vs video frame context
+        if context_label:
+            face_label = f"{context_label}, Face {face_number}"
+            card_heading = f"{context_label} - Face {face_number} Result"
+        else:
+            face_label = f"Face {face_number}"
+            card_heading = f"Face {face_number} Result"
+
+        # Show each cropped face separately when analyzing a still image
+        if show_face_crops:
+            st.write(f"### Face {face_number}")
+            st.image(
+                cv2.cvtColor(face, cv2.COLOR_BGR2RGB),
+                caption=f"Extracted Face {face_number}",
+                width="stretch",
+                alt=f"Extracted face {face_number} from uploaded image"
+            )
+
+        # Isolate errors per face so one failure does not stop other faces
+        try:
+            with st.spinner(f"Analyzing {face_label}..."):
+                results = classify_face(face)
+
+            # Reuse shared validation and score-breakdown logic
+            breakdown = get_prediction_breakdown(results)
+
+            display_prediction_result(card_heading, breakdown)
+
+        except ValueError as error:
+            st.error(
+                f"{face_label}: Could not determine a valid prediction ({error})"
+            )
+
+        except Exception as error:
+            st.error(
+                f"{face_label}: Error during analysis ({error})"
+            )
+
+
+def process_image_upload(uploaded_file):
+    """Run the complete image detection and classification pipeline."""
+    # Read uploaded bytes safely (works reliably across Streamlit reruns)
+    raw_bytes = uploaded_file.getvalue()
+    if not raw_bytes:
+        st.error("The uploaded image file is empty.")
+        return
+
+    try:
+        file_bytes = np.frombuffer(raw_bytes, dtype=np.uint8)
+        image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+    except Exception as error:
+        st.error(f"Could not decode the uploaded image: {error}")
+        return
+
+    if image is None:
+        st.error("Could not read the uploaded image.")
+        return
+
+    # Detect faces with MediaPipe
+    try:
+        annotated_image, face_crops = detect_faces(image)
+    except Exception as error:
+        st.error(f"Face detection failed for this image: {error}")
+        return
+
+    # Display original image
+    st.subheader("Uploaded Image")
+    st.image(
+        cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
+        caption="Original Image",
+        width="stretch",
+        alt="Original uploaded image"
+    )
+
+    # Display face detection result
+    st.subheader("Face Detection Result")
+    st.image(
+        cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB),
+        caption="Detected Faces",
+        width="stretch",
+        alt="Uploaded image showing detected faces"
+    )
+
+    st.write("Number of faces detected:", len(face_crops))
+
+    # Classify each detected face using the shared analysis helper
+    if len(face_crops) > 0:
+        st.subheader("Deepfake Classification Results")
+        analyze_detected_faces(face_crops, show_face_crops=True)
+    else:
+        st.warning("No faces detected in this image.")
+
+
+def process_video_upload(uploaded_file):
+    """Run the complete video frame-extraction and classification pipeline."""
+    st.subheader("Uploaded Video")
+    st.video(
+        uploaded_file,
+        alt="Uploaded video for deepfake analysis"
+    )
+
+    video_bytes = uploaded_file.getvalue()
+    if not video_bytes:
+        st.error("The uploaded video file is empty.")
+        return
+
+    video_extension = os.path.splitext(uploaded_file.name)[1]
+    temp_video_path = None
+
+    # Save the video temporarily and always clean it up afterward
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=video_extension
+        ) as temp_video:
+            temp_video_path = temp_video.name
+            temp_video.write(video_bytes)
+
+        frames = extract_frames(temp_video_path)
+
+    except Exception as error:
+        st.error(f"Could not process the uploaded video: {error}")
+        return
+
+    finally:
+        if temp_video_path and os.path.exists(temp_video_path):
+            try:
+                os.remove(temp_video_path)
+            except OSError:
+                pass
+
+    st.write("Total frames extracted:", len(frames))
+
+    if len(frames) == 0:
+        st.warning("No frames could be extracted from the video.")
+        return
+
+    st.subheader("Video Frame Analysis")
+
+    # Detect and classify faces in each extracted frame
+    for frame_index, frame in enumerate(frames):
+        frame_label = f"Frame {frame_index + 1}"
+        st.write(f"### {frame_label}")
+
+        try:
+            annotated_frame, face_crops = detect_faces(frame)
+        except Exception as error:
+            st.error(f"{frame_label}: Face detection failed ({error})")
+            continue
+
+        st.write("Faces detected:", len(face_crops))
+
+        st.image(
+            cv2.cvtColor(annotated_frame, cv2.COLOR_BGR2RGB),
+            caption=f"{frame_label} - Face Detection",
+            width="stretch",
+            alt=f"Video frame {frame_index + 1} showing detected faces"
+        )
+
+        # Classify each detected face using the shared analysis helper
+        if len(face_crops) > 0:
+            analyze_detected_faces(
+                face_crops,
+                context_label=frame_label,
+                show_face_crops=False
+            )
+        else:
+            st.write("No faces detected in this frame.")
+
+
 # Page configuration
 st.set_page_config(
     page_title="Deepfake Detector",
@@ -100,201 +280,19 @@ uploaded_file = st.file_uploader(
 )
 
 
-# Process uploaded file
+# Process uploaded file using the matching integrated pipeline
 if uploaded_file is not None:
+    file_type = uploaded_file.type or ""
 
-    st.success("File uploaded successfully!")
+    if file_type.startswith("image"):
+        st.success("File uploaded successfully!")
+        process_image_upload(uploaded_file)
 
-    # IMAGE PROCESSING
-    if uploaded_file.type.startswith("image"):
+    elif file_type.startswith("video"):
+        st.success("File uploaded successfully!")
+        process_video_upload(uploaded_file)
 
-        # Read uploaded image
-        file_bytes = np.asarray(
-            bytearray(uploaded_file.read()),
-            dtype=np.uint8
+    else:
+        st.error(
+            "Unsupported file type. Please upload a JPG, PNG, MP4, or MOV file."
         )
-
-        image = cv2.imdecode(
-            file_bytes,
-            cv2.IMREAD_COLOR
-        )
-
-        if image is None:
-            st.error("Could not read the uploaded image.")
-
-        else:
-            # Detect faces
-            annotated_image, face_crops = detect_faces(image)
-
-            # Display original image
-            st.subheader("Uploaded Image")
-
-            st.image(
-                cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
-                caption="Original Image",
-                width="stretch",
-                alt="Original uploaded image"
-            )
-
-            # Display face detection result
-            st.subheader("Face Detection Result")
-
-            st.image(
-                cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB),
-                caption="Detected Faces",
-                width="stretch",
-                alt="Uploaded image showing detected faces"
-            )
-
-            st.write(
-                "Number of faces detected:",
-                len(face_crops)
-            )
-
-            # Face classification
-            if len(face_crops) > 0:
-
-                st.subheader("Deepfake Classification Results")
-
-                for i, face in enumerate(face_crops):
-
-                    st.write(f"### Face {i + 1}")
-
-                    # Display extracted face
-                    st.image(
-                        cv2.cvtColor(face, cv2.COLOR_BGR2RGB),
-                        caption=f"Extracted Face {i + 1}",
-                        width="stretch",
-                        alt=f"Extracted face {i + 1} from uploaded image"
-                    )
-
-                    # Classify each detected face separately
-                    try:
-                        with st.spinner(
-                            f"Analyzing Face {i + 1}..."
-                        ):
-                            results = classify_face(face)
-
-                        # Extract winning label and Real/Fake scores
-                        breakdown = get_prediction_breakdown(results)
-
-                        display_prediction_result(
-                            f"Face {i + 1} Result",
-                            breakdown
-                        )
-
-                    except ValueError as error:
-                        st.error(
-                            f"Could not determine a valid prediction for "
-                            f"Face {i + 1}: {error}"
-                        )
-
-                    except Exception as error:
-                        st.error(
-                            f"An error occurred while analyzing "
-                            f"Face {i + 1}: {error}"
-                        )
-
-            else:
-                st.warning("No faces detected in this image.")
-
-    # VIDEO PROCESSING
-    elif uploaded_file.type.startswith("video"):
-
-        st.subheader("Uploaded Video")
-
-        st.video(
-            uploaded_file,
-            alt="Uploaded video for deepfake analysis"
-        )
-
-        # Read uploaded video
-        video_bytes = uploaded_file.getvalue()
-
-        video_extension = os.path.splitext(
-            uploaded_file.name
-        )[1]
-
-        # Save video temporarily
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=video_extension
-        ) as temp_video:
-
-            temp_video.write(video_bytes)
-            temp_video_path = temp_video.name
-
-        # Extract frames
-        try:
-            frames = extract_frames(temp_video_path)
-
-        finally:
-            if os.path.exists(temp_video_path):
-                os.remove(temp_video_path)
-
-        st.write("Total frames extracted:", len(frames))
-
-        # Detect and classify faces in extracted frames
-        if len(frames) > 0:
-
-            st.subheader("Video Frame Analysis")
-
-            for i, frame in enumerate(frames):
-
-                annotated_frame, face_crops = detect_faces(frame)
-
-                st.write(f"### Frame {i + 1}")
-
-                st.write(
-                    "Faces detected:",
-                    len(face_crops)
-                )
-
-                st.image(
-                    cv2.cvtColor(
-                        annotated_frame,
-                        cv2.COLOR_BGR2RGB
-                    ),
-                    caption=f"Frame {i + 1} - Face Detection",
-                    width="stretch",
-                    alt=f"Video frame {i + 1} showing detected faces"
-                )
-
-                # Classify each detected face separately
-                if len(face_crops) > 0:
-
-                    for face_index, face in enumerate(face_crops):
-
-                        try:
-                            with st.spinner(
-                                f"Analyzing Frame {i + 1}, Face {face_index + 1}..."
-                            ):
-                                results = classify_face(face)
-
-                            # Extract winning label and Real/Fake scores
-                            breakdown = get_prediction_breakdown(results)
-
-                            display_prediction_result(
-                                f"Frame {i + 1} - Face {face_index + 1} Result",
-                                breakdown
-                            )
-
-                        except ValueError as error:
-                            st.error(
-                                f"Frame {i + 1}, Face {face_index + 1}: "
-                                f"Could not determine a valid prediction ({error})"
-                            )
-
-                        except Exception as error:
-                            st.error(
-                                f"Frame {i + 1}, Face {face_index + 1}: "
-                                f"Error during analysis ({error})"
-                            )
-
-                else:
-                    st.write("No faces detected in this frame.")
-
-        else:
-            st.warning(
-                "No frames could be extracted from the video."
-            )
