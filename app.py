@@ -7,7 +7,7 @@ import os
 
 from utils.face_detection import detect_faces
 from utils.video_processing import extract_frames
-from utils.deepfake_classifier import classify_face
+from utils.deepfake_classifier import classify_face, get_top_prediction
 
 
 # Page configuration
@@ -68,7 +68,8 @@ if uploaded_file is not None:
             st.image(
                 cv2.cvtColor(image, cv2.COLOR_BGR2RGB),
                 caption="Original Image",
-                use_container_width=True
+                width="stretch",
+                alt="Original uploaded image"
             )
 
             # Display face detection result
@@ -77,7 +78,8 @@ if uploaded_file is not None:
             st.image(
                 cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB),
                 caption="Detected Faces",
-                use_container_width=True
+                width="stretch",
+                alt="Uploaded image showing detected faces"
             )
 
             st.write(
@@ -98,30 +100,41 @@ if uploaded_file is not None:
                     st.image(
                         cv2.cvtColor(face, cv2.COLOR_BGR2RGB),
                         caption=f"Extracted Face {i + 1}",
-                        use_container_width=True
+                        width="stretch",
+                        alt=f"Extracted face {i + 1} from uploaded image"
                     )
 
-                    # Classify face
-                    with st.spinner(
-                        f"Analyzing Face {i + 1}..."
-                    ):
-                        results = classify_face(face)
+                    # Classify each detected face separately
+                    try:
+                        with st.spinner(
+                            f"Analyzing Face {i + 1}..."
+                        ):
+                            results = classify_face(face)
 
-                    # Get highest-scoring prediction
-                    prediction = max(
-                        results,
-                        key=lambda result: result["score"]
-                    )
+                        # Select highest-scoring valid prediction
+                        prediction = get_top_prediction(results)
 
-                    st.write(
-                        "Prediction:",
-                        prediction["label"]
-                    )
+                        st.write(
+                            "Prediction:",
+                            prediction["label"]
+                        )
 
-                    st.write(
-                        "Model score:",
-                        f"{prediction['score'] * 100:.2f}%"
-                    )
+                        st.write(
+                            "Model score:",
+                            f"{prediction['score'] * 100:.2f}%"
+                        )
+
+                    except ValueError as error:
+                        st.error(
+                            f"Could not determine a valid prediction for "
+                            f"Face {i + 1}: {error}"
+                        )
+
+                    except Exception as error:
+                        st.error(
+                            f"An error occurred while analyzing "
+                            f"Face {i + 1}: {error}"
+                        )
 
             else:
                 st.warning("No faces detected in this image.")
@@ -131,7 +144,10 @@ if uploaded_file is not None:
 
         st.subheader("Uploaded Video")
 
-        st.video(uploaded_file)
+        st.video(
+            uploaded_file,
+            alt="Uploaded video for deepfake analysis"
+        )
 
         # Read uploaded video
         video_bytes = uploaded_file.getvalue()
@@ -181,29 +197,41 @@ if uploaded_file is not None:
                         cv2.COLOR_BGR2RGB
                     ),
                     caption=f"Frame {i + 1} - Face Detection",
-                    use_container_width=True
+                    width="stretch",
+                    alt=f"Video frame {i + 1} showing detected faces"
                 )
 
-                # Classify detected faces
+                # Classify each detected face separately
                 if len(face_crops) > 0:
 
                     for face_index, face in enumerate(face_crops):
 
-                        with st.spinner(
-                            f"Analyzing Frame {i + 1}, Face {face_index + 1}..."
-                        ):
-                            results = classify_face(face)
+                        try:
+                            with st.spinner(
+                                f"Analyzing Frame {i + 1}, Face {face_index + 1}..."
+                            ):
+                                results = classify_face(face)
 
-                        prediction = max(
-                            results,
-                            key=lambda result: result["score"]
-                        )
+                            # Select highest-scoring valid prediction
+                            prediction = get_top_prediction(results)
 
-                        st.write(
-                            f"Face {face_index + 1}: "
-                            f"{prediction['label']} "
-                            f"({prediction['score'] * 100:.2f}%)"
-                        )
+                            st.write(
+                                f"Face {face_index + 1}: "
+                                f"{prediction['label']} "
+                                f"({prediction['score'] * 100:.2f}%)"
+                            )
+
+                        except ValueError as error:
+                            st.error(
+                                f"Frame {i + 1}, Face {face_index + 1}: "
+                                f"Could not determine a valid prediction ({error})"
+                            )
+
+                        except Exception as error:
+                            st.error(
+                                f"Frame {i + 1}, Face {face_index + 1}: "
+                                f"Error during analysis ({error})"
+                            )
 
                 else:
                     st.write("No faces detected in this frame.")
