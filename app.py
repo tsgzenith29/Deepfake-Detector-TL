@@ -7,6 +7,7 @@ import os
 
 from utils.face_detection import detect_faces
 from utils.video_processing import extract_frames
+from utils.deepfake_classifier import classify_face
 
 
 # Page configuration
@@ -79,23 +80,47 @@ if uploaded_file is not None:
                 use_container_width=True
             )
 
-            # Display number of detected faces
             st.write(
                 "Number of faces detected:",
                 len(face_crops)
             )
 
-            # Display extracted face crops
+            # Face classification
             if len(face_crops) > 0:
 
-                st.subheader("Extracted Faces")
+                st.subheader("Deepfake Classification Results")
 
                 for i, face in enumerate(face_crops):
 
+                    st.write(f"### Face {i + 1}")
+
+                    # Display extracted face
                     st.image(
                         cv2.cvtColor(face, cv2.COLOR_BGR2RGB),
-                        caption=f"Face {i + 1}",
+                        caption=f"Extracted Face {i + 1}",
                         use_container_width=True
+                    )
+
+                    # Classify face
+                    with st.spinner(
+                        f"Analyzing Face {i + 1}..."
+                    ):
+                        results = classify_face(face)
+
+                    # Get highest-scoring prediction
+                    prediction = max(
+                        results,
+                        key=lambda result: result["score"]
+                    )
+
+                    st.write(
+                        "Prediction:",
+                        prediction["label"]
+                    )
+
+                    st.write(
+                        "Model score:",
+                        f"{prediction['score'] * 100:.2f}%"
                     )
 
             else:
@@ -134,7 +159,7 @@ if uploaded_file is not None:
 
         st.write("Total frames extracted:", len(frames))
 
-        # Detect faces in extracted frames
+        # Detect and classify faces in extracted frames
         if len(frames) > 0:
 
             st.subheader("Video Frame Analysis")
@@ -143,8 +168,12 @@ if uploaded_file is not None:
 
                 annotated_frame, face_crops = detect_faces(frame)
 
-                st.write(f"Frame {i + 1}")
-                st.write("Faces detected:", len(face_crops))
+                st.write(f"### Frame {i + 1}")
+
+                st.write(
+                    "Faces detected:",
+                    len(face_crops)
+                )
 
                 st.image(
                     cv2.cvtColor(
@@ -154,6 +183,30 @@ if uploaded_file is not None:
                     caption=f"Frame {i + 1} - Face Detection",
                     use_container_width=True
                 )
+
+                # Classify detected faces
+                if len(face_crops) > 0:
+
+                    for face_index, face in enumerate(face_crops):
+
+                        with st.spinner(
+                            f"Analyzing Frame {i + 1}, Face {face_index + 1}..."
+                        ):
+                            results = classify_face(face)
+
+                        prediction = max(
+                            results,
+                            key=lambda result: result["score"]
+                        )
+
+                        st.write(
+                            f"Face {face_index + 1}: "
+                            f"{prediction['label']} "
+                            f"({prediction['score'] * 100:.2f}%)"
+                        )
+
+                else:
+                    st.write("No faces detected in this frame.")
 
         else:
             st.warning(
