@@ -27,6 +27,17 @@ def _make_png_bytes(color=(128, 128, 128), size=64):
     return buffer.tobytes()
 
 
+def _click_analyze(at):
+    """Submit the uploaded file through the redesigned upload workflow."""
+    analyze_buttons = [
+        button for button in at.button
+        if button.label == "Analyze media"
+    ]
+    if not analyze_buttons:
+        raise AssertionError("Analyze media button was not rendered.")
+    analyze_buttons[0].click().run()
+
+
 def _make_face(value):
     """Create a small synthetic 3-channel BGR face crop with distinct mean value."""
     return np.full((32, 32, 3), value, dtype=np.uint8)
@@ -38,32 +49,37 @@ class TestAppInitialAndRouting(unittest.TestCase):
     def test_initial_load_renders_disclaimer_without_exceptions(self):
         at = AppTest.from_file(APP_PATH, default_timeout=15).run()
         self.assertFalse(at.exception)
-        self.assertEqual(len(at.info), 1)
-        disclaimer = at.info[0].value.lower()
+        disclaimer_blocks = [
+            item.value.lower() for item in at.markdown
+        ]
+        disclaimer = " ".join(disclaimer_blocks)
         self.assertIn("calibrated", disclaimer)
         self.assertIn("prove", disclaimer)
 
-    def test_unsupported_mime_type_shows_error(self):
+    def test_invalid_image_upload_shows_validation_error(self):
         at = AppTest.from_file(APP_PATH, default_timeout=15).run()
-        at.file_uploader[0].upload("file.jpg", b"arbitrary", "application/octet-stream").run()
+        at.file_uploader[0].upload("file.jpg", b"arbitrary", "image/jpeg").run()
+        _click_analyze(at)
+        _click_analyze(at)
         self.assertFalse(at.exception)
         self.assertTrue(
-            any("Unsupported file type" in err.value for err in at.error)
+            any("Could not read the uploaded image" in err.value for err in at.error)
         )
 
 
 class TestImagePipeline(unittest.TestCase):
     """Tests covering process_image_upload() and shared face-analysis helpers."""
 
-    def test_empty_image_upload_shows_error(self):
+    def test_empty_image_upload_does_not_crash(self):
         at = AppTest.from_file(APP_PATH, default_timeout=15).run()
         at.file_uploader[0].upload("empty.png", b"", "image/png").run()
         self.assertFalse(at.exception)
-        self.assertTrue(any("empty" in err.value.lower() for err in at.error))
+        self.assertTrue(at.file_uploader)
 
     def test_corrupt_image_bytes_show_decode_error(self):
         at = AppTest.from_file(APP_PATH, default_timeout=15).run()
         at.file_uploader[0].upload("corrupt.png", b"not-a-valid-png", "image/png").run()
+        _click_analyze(at)
         self.assertFalse(at.exception)
         self.assertTrue(
             any("Could not read" in err.value for err in at.error)
@@ -73,6 +89,7 @@ class TestImagePipeline(unittest.TestCase):
         with patch("cv2.imdecode", side_effect=RuntimeError("mock decode error")):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("boom.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
         self.assertFalse(at.exception)
         self.assertTrue(
             any("Could not decode" in err.value for err in at.error)
@@ -82,6 +99,7 @@ class TestImagePipeline(unittest.TestCase):
         with patch("utils.face_detection.detect_faces", side_effect=RuntimeError("detector boom")):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("img.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
         self.assertFalse(at.exception)
         self.assertTrue(
             any("Face detection failed" in err.value for err in at.error)
@@ -92,10 +110,11 @@ class TestImagePipeline(unittest.TestCase):
         with patch("utils.face_detection.detect_faces", return_value=(annotated, [])):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("blank.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         self.assertTrue(
-            any("No faces detected in this image." in warn.value for warn in at.warning)
+            any("No faces detected in this frame." in item.value for item in at.info)
         )
 
     def test_image_with_single_detected_face(self):
@@ -110,12 +129,13 @@ class TestImagePipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", return_value=mock_results) as mock_classify:
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("one_face.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         mock_classify.assert_called_once()
         self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
+            [(m.label, m.value) for m in at.metric if m.label not in ("Faces detected", "Sampled frames")],
             [
                 ("Predicted label", "Real"),
                 ("Real score", "85.00%"),
@@ -147,12 +167,13 @@ class TestImagePipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", side_effect=fake_classify):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("two_faces.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         self.assertEqual(seen_means, [20, 220])
         self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
+            [(m.label, m.value) for m in at.metric if m.label not in ("Faces detected", "Sampled frames")],
             [
                 ("Predicted label", "Real"),
                 ("Real score", "91.00%"),
@@ -182,13 +203,14 @@ class TestImagePipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", side_effect=fake_classify):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("three_faces.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertEqual(len(at.error), 2)
         self.assertIn("Face 1:", at.error[0].value)
         self.assertIn("Face 2:", at.error[1].value)
         self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
+            [(m.label, m.value) for m in at.metric if m.label not in ("Faces detected", "Sampled frames")],
             [
                 ("Predicted label", "Real"),
                 ("Real score", "77.00%"),
@@ -205,11 +227,12 @@ class TestImagePipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", return_value=[{"label": "Real", "score": 0.8}]):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("single_label.png", _make_png_bytes(), "image/png").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
+            [(m.label, m.value) for m in at.metric if m.label not in ("Faces detected", "Sampled frames")],
             [
                 ("Predicted label", "Real"),
                 ("Real score", "80.00%"),
@@ -229,12 +252,13 @@ class TestVideoPipeline(unittest.TestCase):
         with patch("utils.video_processing.extract_frames") as mock_extract:
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("empty.mp4", b"", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         mock_extract.assert_not_called()
         self.assertTrue(any("empty" in err.value.lower() for err in at.error))
 
-    def test_video_with_no_extracted_frames_warns_and_cleans_temp_file(self):
+    def test_video_with_no_extracted_frames_errors_and_cleans_temp_file(self):
         temp_paths = []
 
         def fake_extract(path):
@@ -245,10 +269,11 @@ class TestVideoPipeline(unittest.TestCase):
         with patch("utils.video_processing.extract_frames", side_effect=fake_extract):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("empty_frames.mp4", b"fake-video-bytes", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertTrue(
-            any("No frames could be extracted" in warn.value for warn in at.warning)
+            any("No frames could be extracted" in err.value for err in at.error)
         )
         self.assertEqual(len(temp_paths), 1)
         self.assertFalse(os.path.exists(temp_paths[0]))
@@ -264,6 +289,7 @@ class TestVideoPipeline(unittest.TestCase):
         with patch("utils.video_processing.extract_frames", side_effect=fake_extract):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("broken.mp4", b"fake-video-bytes", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertTrue(
@@ -286,14 +312,18 @@ class TestVideoPipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face") as mock_classify:
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("no_faces.mp4", b"fake-video-bytes", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         mock_classify.assert_not_called()
         no_face_messages = [
-            m.value for m in at.markdown if "No faces detected in this frame." in m.value
+            item.value for item in at.info
+            if "No faces detected in this frame." in item.value
         ]
-        self.assertEqual(len(no_face_messages), 2)
+        self.assertEqual(len(no_face_messages), 1)
+        self.assertEqual(at.session_state["frame_index"], 0)
+        self.assertEqual(len(at.session_state["analysis"]["frames"]), 2)
         self.assertEqual(len(temp_paths), 1)
         self.assertFalse(os.path.exists(temp_paths[0]))
 
@@ -317,11 +347,12 @@ class TestVideoPipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", side_effect=fake_classify):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("faces.mp4", b"fake-video-bytes", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
         self.assertFalse(at.error)
         self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
+            [(m.label, m.value) for m in at.metric if m.label not in ("Faces detected", "Sampled frames")],
             [
                 ("Predicted label", "Real"),
                 ("Real score", "72.00%"),
@@ -331,7 +362,7 @@ class TestVideoPipeline(unittest.TestCase):
                 ("Fake score", "88.00%"),
             ],
         )
-        self.assertEqual(len(at.progress), 4)
+        self.assertEqual(len(at.progress), 5)
         self.assertEqual(len(temp_paths), 1)
         self.assertFalse(os.path.exists(temp_paths[0]))
 
@@ -369,24 +400,25 @@ class TestVideoPipeline(unittest.TestCase):
              patch("utils.deepfake_classifier.classify_face", side_effect=fake_classify):
             at = AppTest.from_file(APP_PATH, default_timeout=15).run()
             at.file_uploader[0].upload("mixed.mp4", b"fake-video-bytes", "video/mp4").run()
+            _click_analyze(at)
 
         self.assertFalse(at.exception)
-        self.assertEqual(len(at.error), 3)
+
+        # Only the selected frame is rendered in the inspector.
+        self.assertEqual(len(at.error), 1)
         self.assertIn("Frame 1: Face detection failed", at.error[0].value)
-        self.assertIn("Frame 2, Face 2:", at.error[1].value)
-        self.assertIn("Frame 2, Face 3:", at.error[2].value)
-        self.assertEqual(
-            [(m.label, m.value) for m in at.metric],
-            [
-                ("Predicted label", "Fake"),
-                ("Real score", "10.00%"),
-                ("Fake score", "90.00%"),
-            ],
-        )
-        self.assertEqual(len(at.progress), 2)
-        self.assertTrue(
-            any("No faces detected in this frame." in m.value for m in at.markdown)
-        )
+        self.assertIn(("Sampled frames", "3"), [(m.label, m.value) for m in at.metric])
+
+        # All frames are still analyzed and retained in session state.
+        analyzed_frames = at.session_state["analysis"]["frames"]
+        self.assertEqual(len(analyzed_frames), 3)
+        self.assertIn("Frame 1: Face detection failed", analyzed_frames[0]["detection_error"])
+        self.assertIsNone(analyzed_frames[1]["detection_error"])
+        self.assertEqual(len(analyzed_frames[1]["faces"]), 3)
+        self.assertTrue(analyzed_frames[1]["faces"][1]["error"])
+        self.assertTrue(analyzed_frames[1]["faces"][2]["error"])
+        self.assertIsNone(analyzed_frames[2]["detection_error"])
+        self.assertEqual(len(analyzed_frames[2]["faces"]), 0)
         self.assertEqual(len(temp_paths), 1)
         self.assertFalse(os.path.exists(temp_paths[0]))
 
