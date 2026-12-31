@@ -1,0 +1,7 @@
+streamlit==1.69.0
+opencv-contrib-python==5.1.0.95
+numpy==2.5.5
+mediapipe==1.5.0
+Pillow==13.0.0
+transformers==5.27.1
+torch==2.16.0
